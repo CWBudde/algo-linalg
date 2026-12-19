@@ -1,0 +1,126 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The code is pure Go without build tags, so the three systems run the
+        # same source. What differs is the architecture: macos-latest is
+        # arm64, where the compiler fuses a multiplication and an addition
+        # into one rounding step, and the tolerances of the tests must hold
+        # there as well.
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # The module has no dependencies, so there is no go.sum to key a
+          # cache on.
+          cache: false
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Test with race detector
+        run: go test -count=1 -race ./...
+
+  wasm:
+    # The siblings that use this module ship web demos. WebAssembly has no
+    # fused multiply-add, so it rounds differently from arm64.
+    name: Test (js/wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test
+        run: PATH="$(go env GOROOT)/lib/wasm:$PATH" GOOS=js GOARCH=wasm go test -count=1 ./...
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # The module has no dependencies, so there is no go.sum to key a
+          # cache on.
+          cache: false
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        # v8 of the action is required for golangci-lint v2; the project's
+        # .golangci.yml is in the v2 config format.
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.12.2
+          args: ./...
+
+  format:
+    name: Format and tidy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # The module has no dependencies, so there is no go.sum to key a
+          # cache on.
+          cache: false
+
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code
+
+      - name: Install Go formatters
+        run: go install mvdan.cc/gofumpt@latest && go install github.com/daixiang0/gci@latest
+
+      - name: Install shell tools
+        run: |
+          sudo apt-get install -y shellcheck
+          go install mvdan.cc/sh/v3/cmd/shfmt@latest
+
+      - name: Install prettier
+        run: npm install -g prettier
+
+      - name: Run treefmt
+        uses: isbecker/treefmt-action@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fail-on-change: true
