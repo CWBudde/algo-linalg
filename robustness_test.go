@@ -195,3 +195,132 @@ func TestLeastSquaresReportsAColumnNormThatOverflows(t *testing.T) {
 		t.Errorf("SolveLeastSquares() = %v, want ErrNonFinite", err)
 	}
 }
+
+// TestLeastSquaresComplexTinyLeadingEntry: a leading entry far below the rest of its column must not disturb the
+// phase of the Householder reflector. The last heads are so small that their
+// own magnitude has only a few bits.
+func TestLeastSquaresComplexTinyLeadingEntry(t *testing.T) {
+	const tolerance = 1e-15
+
+	worst := 0.0
+
+	for _, head := range []complex128{
+		1e-310, -1e-310, 1e-310i, complex(3e-310, -4e-310), complex(1e-200, 1e-200),
+		complex(5e-324, 5e-324), complex(-5e-324, 1e-323),
+	} {
+		a := []complex128{head, 1}
+
+		x, err := linalg.SolveLeastSquaresComplex(a, 2, 1, a)
+		if err != nil {
+			t.Fatalf("head %v: %v", head, err)
+		}
+
+		deviation := cmplx.Abs(x[0] - 1)
+		worst = math.Max(worst, deviation)
+
+		if !(deviation <= tolerance) {
+			t.Errorf("head %v: x = %v, want 1", head, x[0])
+		}
+	}
+
+	t.Logf("worst deviation %.2g, tolerance %.2g", worst, tolerance)
+}
+
+// TestLeastSquaresLargeRightHandSide: right-hand sides up to the largest float64 have a representable solution
+// whenever the solution itself is representable.
+func TestLeastSquaresLargeRightHandSide(t *testing.T) {
+	const tolerance = 1e-14
+
+	worst := 0.0
+
+	for _, size := range []float64{1e280, 1e300, 1e308, math.MaxFloat64} {
+		// The columns are orthogonal, and b is size times the first.
+		a := []float64{1, 1, 1, -1, 1, 1, 1, -1}
+		b := []float64{size, size, size, size}
+
+		x, err := linalg.SolveLeastSquares(a, 4, 2, b)
+		if err != nil {
+			t.Fatalf("real, size %g: %v", size, err)
+		}
+
+		// One element of the solution is size itself, so divide first.
+		deviation := math.Max(math.Abs(x[0]/size-1), math.Abs(x[1]/size))
+
+		ac := make([]complex128, len(a))
+		for i, v := range a {
+			ac[i] = complex(0, v)
+		}
+
+		// i·A·x = i·(size/2)·(1, 1, 1, 1)
+		bc := make([]complex128, len(b))
+		for i, v := range b {
+			bc[i] = complex(0, v/2)
+		}
+
+		xc, err := linalg.SolveLeastSquaresComplex(ac, 4, 2, bc)
+		if err != nil {
+			t.Fatalf("complex, size %g: %v", size, err)
+		}
+
+		half := complex(size/2, 0)
+		deviation = math.Max(deviation, math.Max(cmplx.Abs(xc[0]/half-1), cmplx.Abs(xc[1]/half)))
+		worst = math.Max(worst, deviation)
+
+		if !(deviation <= tolerance) {
+			t.Errorf("size %g: x = %v and %v", size, x, xc)
+		}
+	}
+
+	t.Logf("worst relative deviation %.2g, tolerance %.2g", worst, tolerance)
+}
+
+// TestLeastSquaresRankDeficientDoesNotAllocate: a caller that raises its
+// damping until the matrix is accepted meets this error in a loop.
+func TestLeastSquaresRankDeficientDoesNotAllocate(t *testing.T) {
+	const rows, cols = 3, 2
+
+	a := []float64{1, 1, 2, 2, 3, 3}
+
+	ls, err := linalg.NewLeastSquares(rows, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if allocs := testing.AllocsPerRun(20, func() { err = ls.Factor(a) }); allocs != 0 {
+		t.Errorf("real: a rejected Factor allocates %v times, want 0", allocs)
+	}
+
+	const message = "linalg: matrix is rank deficient: rank 1 of 2 columns"
+
+	if !errors.Is(err, linalg.ErrRankDeficient) || err.Error() != message {
+		t.Errorf("real: error %v, want %q", err, message)
+	}
+
+	ca := make([]complex128, len(a))
+	for i, v := range a {
+		ca[i] = complex(v, v)
+	}
+
+	cls, err := linalg.NewLeastSquaresComplex(rows, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if allocs := testing.AllocsPerRun(20, func() { err = cls.Factor(ca) }); allocs != 0 {
+		t.Errorf("complex: a rejected Factor allocates %v times, want 0", allocs)
+	}
+
+	if !errors.Is(err, linalg.ErrRankDeficient) || err.Error() != message {
+		t.Errorf("complex: error %v, want %q", err, message)
+	}
+
+	// An error that was kept does not change with the next factorisation.
+	kept := err
+	if err := cls.Factor(make([]complex128, rows*cols)); !errors.Is(err, linalg.ErrRankDeficient) {
+		t.Errorf("zero matrix: error %v, want ErrRankDeficient", err)
+	}
+
+	if kept.Error() != message {
+		t.Errorf("the earlier error now reads %q, want %q", kept, message)
+	}
+}

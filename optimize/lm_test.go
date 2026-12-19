@@ -864,6 +864,48 @@ func TestLevenbergMarquardtAllocatesOncePerCall(t *testing.T) {
 	}
 }
 
+// TestLevenbergMarquardtRejectedFactorisationsDoNotAllocate: two identical
+// columns and next to no damping make the damped system rank deficient, so
+// every iteration up to the limit is a rejected one.
+func TestLevenbergMarquardtRejectedFactorisationsDoNotAllocate(t *testing.T) {
+	residual := func(x, r []float64) {
+		r[0] = x[0] + x[1] - 3
+		r[1] = 2*(x[0]+x[1]) - 5
+	}
+
+	jacobian := func(_, jac []float64) {
+		jac[0], jac[1] = 1, 1
+		jac[2], jac[3] = 2, 2
+	}
+
+	first := 0.0
+
+	for _, limit := range []int{1, 2, 3, 8} {
+		var result optimize.LMResult
+
+		allocations := testing.AllocsPerRun(10, func() {
+			x := [2]float64{0, 0}
+
+			result, _ = optimize.LevenbergMarquardt(residual, jacobian, x[:], 2,
+				optimize.LMOptions{InitialDamping: 1e-40, MaxIterations: limit})
+		})
+
+		// One evaluation means that no trial got past the factorisation.
+		if result.Iterations != limit || result.Evaluations != 1 {
+			t.Fatalf("limit %d: %d iterations and %d evaluations, want only rejected factorisations",
+				limit, result.Iterations, result.Evaluations)
+		}
+
+		if limit == 1 {
+			first = allocations
+		}
+
+		if allocations != first {
+			t.Errorf("%v allocations with a limit of %d iterations, %v with a limit of 1", allocations, limit, first)
+		}
+	}
+}
+
 func TestLevenbergMarquardtRespectsItsLimits(t *testing.T) {
 	x := []float64{-1.2, 1}
 

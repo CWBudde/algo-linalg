@@ -1,6 +1,9 @@
 package linalg
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Sentinel errors. Every error this package returns wraps exactly one of them,
 // so callers test with [errors.Is].
@@ -32,3 +35,31 @@ var (
 	// met its stopping test.
 	ErrNoConvergence = errors.New("linalg: iteration did not converge")
 )
+
+// errSolution is the error of a least-squares solution that is not finite. It
+// is made once, so that returning it does not allocate.
+var errSolution = fmt.Errorf("%w: the least-squares solution", ErrNonFinite)
+
+// rankError is the [ErrRankDeficient] of a factorisation that stopped at the
+// given rank. The least-squares workspaces hold one for every rank they can
+// stop at and return a pointer to it: a caller that raises its damping until a
+// matrix is accepted meets this error in a loop, which must not allocate. The
+// values never change, so an error that a caller keeps stays valid.
+type rankError struct {
+	rank, cols int
+}
+
+func newRankErrors(cols int) []rankError {
+	errs := make([]rankError, cols)
+	for rank := range errs {
+		errs[rank] = rankError{rank: rank, cols: cols}
+	}
+
+	return errs
+}
+
+func (e *rankError) Error() string {
+	return fmt.Sprintf("%v: rank %d of %d columns", ErrRankDeficient, e.rank, e.cols)
+}
+
+func (e *rankError) Unwrap() error { return ErrRankDeficient }

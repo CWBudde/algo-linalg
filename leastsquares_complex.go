@@ -17,6 +17,7 @@ type LeastSquaresComplex struct {
 	rows, cols int
 	rank       int
 	state      error
+	rankErrors []rankError
 
 	// qr holds the factorisation of the column-scaled matrix, column by
 	// column: qr[j*rows+i] is row i of column j. R is on and above the
@@ -44,16 +45,17 @@ func NewLeastSquaresComplex(rows, cols int) (*LeastSquaresComplex, error) {
 	}
 
 	return &LeastSquaresComplex{
-		rows:  rows,
-		cols:  cols,
-		state: ErrNotFactored,
-		qr:    make([]complex128, rows*cols),
-		tau:   make([]float64, cols),
-		perm:  make([]int, cols),
-		scale: make([]float64, cols),
-		norms: make([]float64, cols),
-		exact: make([]float64, cols),
-		work:  make([]complex128, rows),
+		rows:       rows,
+		cols:       cols,
+		state:      ErrNotFactored,
+		rankErrors: newRankErrors(cols),
+		qr:         make([]complex128, rows*cols),
+		tau:        make([]float64, cols),
+		perm:       make([]int, cols),
+		scale:      make([]float64, cols),
+		norms:      make([]float64, cols),
+		exact:      make([]float64, cols),
+		work:       make([]complex128, rows),
 	}, nil
 }
 
@@ -71,8 +73,8 @@ func (s *LeastSquaresComplex) Rank() int { return s.rank }
 
 // Factor computes the factorisation A·P = Q·R of the rows×cols row-major
 // matrix a (a[i*cols+j] is row i, column j; length rows*cols). a is copied and
-// not modified. Factor does not allocate, except for the error value when it
-// fails.
+// not modified. Factor does not allocate, except for the value of an
+// [ErrDimension] or [ErrNonFinite]; a rejected rank costs nothing.
 //
 // Rank deficiency is an error, not a regularised answer. The rule is that of
 // [LeastSquares.Factor]: every column of A is divided by its Euclidean norm,
@@ -136,7 +138,7 @@ func (s *LeastSquaresComplex) Factor(a []complex128) error {
 		norm := norm2Complex(column)
 
 		if norm <= threshold {
-			s.state = fmt.Errorf("%w: rank %d of %d columns", ErrRankDeficient, k, cols)
+			s.state = &s.rankErrors[k]
 
 			return s.state
 		}
@@ -203,7 +205,7 @@ func (s *LeastSquaresComplex) reflectTrailingColumns(k int) {
 // Solve computes the x that minimises ‖A·x − b‖₂ for the matrix of the last
 // successful [LeastSquaresComplex.Factor]. x has length cols and is
 // overwritten; b has length rows and is not modified. Solve does not allocate,
-// except for the error value when it fails.
+// except for the value of an [ErrDimension].
 //
 // It returns [ErrNotFactored] before the first Factor, the error of the last
 // Factor if that one failed, [ErrDimension] on a length mismatch and
@@ -224,6 +226,16 @@ func (s *LeastSquaresComplex) Solve(x, b []complex128) error {
 	work := s.work
 	copy(work, b)
 
+	grow := 1.0
+
+	if maxAbsComplex(work) > largeRightHandSide {
+		for i, v := range work {
+			work[i] = complex(real(v)/rightHandSideScale, imag(v)/rightHandSideScale)
+		}
+
+		grow = rightHandSideScale
+	}
+
 	// Qᴴ·b, one reflector after the other.
 	for k := range cols {
 		reflectComplex(s.qr[k*rows+k+1:(k+1)*rows], s.tau[k], work[k:])
@@ -236,9 +248,9 @@ func (s *LeastSquaresComplex) Solve(x, b []complex128) error {
 
 		value := work[j] / column[j]
 
-		unscaled := complex(real(value)/s.scale[j], imag(value)/s.scale[j])
+		unscaled := complex(real(value)/s.scale[j]*grow, imag(value)/s.scale[j]*grow)
 		if !isFiniteComplex(unscaled) {
-			return fmt.Errorf("%w: the least-squares solution", ErrNonFinite)
+			return errSolution
 		}
 
 		x[s.perm[j]] = unscaled
@@ -298,8 +310,18 @@ func householderComplex(x []complex128, norm float64) float64 {
 	magnitude := cmplx.Abs(head)
 
 	image := complex(-norm, 0)
+
 	if magnitude > 0 {
-		image = head * complex(-norm/magnitude, 0)
+		// The phase comes first: norm/magnitude overflows for a tiny head. A
+		// subnormal head is scaled up for it, because its magnitude has too
+		// few bits to divide by.
+		phase := head
+		if magnitude < 0x1p-1000 {
+			phase = complex(real(head)*0x1p200, imag(head)*0x1p200)
+		}
+
+		length := cmplx.Abs(phase)
+		image = complex(-norm*(real(phase)/length), -norm*(imag(phase)/length))
 	}
 
 	// v = x − image·e₁, scaled so that its first entry is 1. |head − image| is
@@ -338,22 +360,24 @@ func reflectComplex(vector []complex128, tau float64, target []complex128) float
 	return cmplx.Abs(target[0])
 }
 
+// maxAbsComplex returns the largest magnitude of a real or imaginary part in x,
+// NaN if x holds one.
+func maxAbsComplex(x []complex128) float64 {
+	largest := 0.0
+
+	for _, v := range x {
+		largest = max(largest, math.Abs(real(v)), math.Abs(imag(v)))
+	}
+
+	return largest
+}
+
 // norm2Complex returns the Euclidean norm of x. The parts are scaled by the
 // largest magnitude first, so that neither an overflow nor an underflow of
 // the squares distorts the result. A NaN or an infinity in x gives NaN or
 // +Inf.
 func norm2Complex(x []complex128) float64 {
-	largest := 0.0
-
-	for _, v := range x {
-		if magnitude := math.Abs(real(v)); magnitude > largest || math.IsNaN(magnitude) {
-			largest = magnitude
-		}
-
-		if magnitude := math.Abs(imag(v)); magnitude > largest || math.IsNaN(magnitude) {
-			largest = magnitude
-		}
-	}
+	largest := maxAbsComplex(x)
 
 	if largest == 0 || math.IsNaN(largest) || math.IsInf(largest, 0) {
 		return largest

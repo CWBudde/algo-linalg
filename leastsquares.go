@@ -31,6 +31,17 @@ func holds(length, rows, cols int) bool {
 // its digits are cancellation error.
 const normRefresh = 1e-4
 
+// A right-hand side with an entry above largeRightHandSide is divided by
+// rightHandSideScale for the solve, and the solution multiplied by it. The
+// reflectors and the back substitution form intermediate values that are
+// larger than b and than the solution, and would overflow near the largest
+// float64. The factor is a power of two, so the scaling does not round, except
+// for entries some 570 decimal orders of magnitude below the largest.
+const (
+	largeRightHandSide = 0x1p960
+	rightHandSideScale = 0x1p64
+)
+
 // LeastSquares solves over-determined and square linear systems in the
 // least-squares sense, min ‖A·x − b‖₂, by Householder QR with column pivoting.
 // It is a workspace for one shape: [LeastSquares.Factor] and
@@ -42,6 +53,7 @@ type LeastSquares struct {
 	rows, cols int
 	rank       int
 	state      error
+	rankErrors []rankError
 
 	// qr holds the factorisation of the column-scaled matrix, column by
 	// column: qr[j*rows+i] is row i of column j. R is on and above the
@@ -69,16 +81,17 @@ func NewLeastSquares(rows, cols int) (*LeastSquares, error) {
 	}
 
 	return &LeastSquares{
-		rows:  rows,
-		cols:  cols,
-		state: ErrNotFactored,
-		qr:    make([]float64, rows*cols),
-		tau:   make([]float64, cols),
-		perm:  make([]int, cols),
-		scale: make([]float64, cols),
-		norms: make([]float64, cols),
-		exact: make([]float64, cols),
-		work:  make([]float64, rows),
+		rows:       rows,
+		cols:       cols,
+		state:      ErrNotFactored,
+		rankErrors: newRankErrors(cols),
+		qr:         make([]float64, rows*cols),
+		tau:        make([]float64, cols),
+		perm:       make([]int, cols),
+		scale:      make([]float64, cols),
+		norms:      make([]float64, cols),
+		exact:      make([]float64, cols),
+		work:       make([]float64, rows),
 	}, nil
 }
 
@@ -95,8 +108,8 @@ func (s *LeastSquares) Rank() int { return s.rank }
 
 // Factor computes the factorisation A·P = Q·R of the rows×cols row-major
 // matrix a (a[i*cols+j] is row i, column j; length rows*cols). a is copied and
-// not modified. Factor does not allocate, except for the error value when it
-// fails.
+// not modified. Factor does not allocate, except for the value of an
+// [ErrDimension] or [ErrNonFinite]; a rejected rank costs nothing.
 //
 // Rank deficiency is an error, not a regularised answer. Factor first divides
 // every column of A by its Euclidean norm, so the decision does not depend on
@@ -170,7 +183,7 @@ func (s *LeastSquares) Factor(a []float64) error {
 		norm := norm2(column)
 
 		if norm <= threshold {
-			s.state = fmt.Errorf("%w: rank %d of %d columns", ErrRankDeficient, k, cols)
+			s.state = &s.rankErrors[k]
 
 			return s.state
 		}
@@ -243,7 +256,7 @@ func (s *LeastSquares) reflectTrailingColumns(k int) {
 // Solve computes the x that minimises ‖A·x − b‖₂ for the matrix of the last
 // successful [LeastSquares.Factor]. x has length cols and is overwritten; b
 // has length rows and is not modified. Solve does not allocate, except for the
-// error value when it fails.
+// value of an [ErrDimension].
 //
 // It returns [ErrNotFactored] before the first Factor, the error of the last
 // Factor if that one failed, [ErrDimension] on a length mismatch and
@@ -263,6 +276,16 @@ func (s *LeastSquares) Solve(x, b []float64) error {
 
 	work := s.work
 	copy(work, b)
+
+	grow := 1.0
+
+	if maxAbs(work) > largeRightHandSide {
+		for i := range work {
+			work[i] *= 1 / rightHandSideScale
+		}
+
+		grow = rightHandSideScale
+	}
 
 	// Qᴴ·b, one reflector after the other.
 	for k := range cols {
@@ -284,9 +307,9 @@ func (s *LeastSquares) Solve(x, b []float64) error {
 
 		value := work[j] / column[j]
 
-		unscaled := value / s.scale[j]
+		unscaled := value / s.scale[j] * grow
 		if math.IsNaN(unscaled) || math.IsInf(unscaled, 0) {
-			return fmt.Errorf("%w: the least-squares solution", ErrNonFinite)
+			return errSolution
 		}
 
 		x[s.perm[j]] = unscaled
@@ -382,18 +405,23 @@ func remainingNorm(norm, exact, removed float64) float64 {
 	return norm
 }
 
+// maxAbs returns the largest magnitude in x, NaN if x holds one.
+func maxAbs(x []float64) float64 {
+	largest := 0.0
+
+	for _, v := range x {
+		largest = max(largest, math.Abs(v))
+	}
+
+	return largest
+}
+
 // norm2 returns the Euclidean norm of x. The entries are scaled by the
 // largest magnitude first, so that neither an overflow nor an underflow of
 // the squares distorts the result. A NaN or an infinity in x gives NaN or
 // +Inf.
 func norm2(x []float64) float64 {
-	largest := 0.0
-
-	for _, v := range x {
-		if magnitude := math.Abs(v); magnitude > largest || math.IsNaN(magnitude) {
-			largest = magnitude
-		}
-	}
+	largest := maxAbs(x)
 
 	if largest == 0 || math.IsNaN(largest) || math.IsInf(largest, 0) {
 		return largest
