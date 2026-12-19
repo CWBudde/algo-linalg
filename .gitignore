@@ -1,0 +1,41 @@
+# Binaries and executables
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Testing and coverage
+.coverprofile
+coverage.txt
+coverage.html
+*.prof
+
+# Dependencies
+/vendor/
+
+# IDEs and Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Operating System
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Misc
+.env
+.env.local
+.history/
+.tmp/
+
+# AI agents
+.claude/
+.serena/
