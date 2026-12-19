@@ -825,3 +825,20 @@ func TestStatusStrings(t *testing.T) {
 		}
 	}
 }
+
+// TestLBFGSRejectsMemoryThatCannotBeAllocated: the size of the ring buffers,
+// Memory·len(x), wraps around or exceeds what a slice can hold.
+func TestLBFGSRejectsMemoryThatCannotBeAllocated(t *testing.T) {
+	for _, memory := range []int{math.MaxInt, math.MaxInt/2 + 1, math.MaxInt / 2, math.MaxInt / 8} {
+		x := []float64{-1.2, 1}
+
+		_, err := optimize.LBFGS(rosenbrock, x, optimize.LBFGSOptions{Memory: memory})
+		if !errors.Is(err, optimize.ErrDimension) {
+			t.Errorf("Memory %d: error %v, want ErrDimension", memory, err)
+		}
+
+		if x[0] != -1.2 || x[1] != 1 {
+			t.Errorf("Memory %d: x = %v was changed", memory, x)
+		}
+	}
+}

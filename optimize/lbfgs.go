@@ -38,6 +38,11 @@ const (
 	// lowest value and without a new smallest gradient norm that ends a run;
 	// see [stalled].
 	stallFloor = 20
+
+	// lbfgsMaxStorage bounds the number of float64 in one buffer, so that make
+	// does not panic on the length: 2⁴⁷ bytes on a 64-bit platform, half of
+	// the address space on a 32-bit one.
+	lbfgsMaxStorage = min(math.MaxInt/8, 1<<44)
 )
 
 // Objective evaluates the function at x, stores its gradient in grad and
@@ -52,7 +57,9 @@ type Objective func(x, grad []float64) float64
 // LBFGSOptions configures [LBFGS]. The zero value selects every default.
 type LBFGSOptions struct {
 	// Memory is the number of curvature pairs kept, usually 3 to 20. Zero or
-	// less selects 10.
+	// less selects 10. The run allocates 2·Memory vectors of len(x) whether or
+	// not it gets to fill them; a Memory whose vectors no slice can hold is an
+	// [ErrDimension].
 	Memory int
 
 	// MaxIterations is the largest number of accepted steps. Zero or less
@@ -110,9 +117,9 @@ type LBFGSResult struct {
 // A run that ends is not an error: [LBFGSResult.Status] says whether a
 // tolerance was met ([Status.Converged]), the iteration limit was reached, or
 // no further progress was possible. LBFGS returns [ErrNilFunction] for a nil
-// objective, [ErrDimension] for an empty x, and [ErrNonFinite] if x, the
-// value at x or the gradient at x holds a NaN or an infinity. x is unchanged
-// after an error.
+// objective, [ErrDimension] for an empty x or a Memory too large for len(x),
+// and [ErrNonFinite] if x, the value at x or the gradient at x holds a NaN or
+// an infinity. x is unchanged after an error.
 func LBFGS(objective Objective, x []float64, opts LBFGSOptions) (LBFGSResult, error) {
 	if objective == nil {
 		return LBFGSResult{}, fmt.Errorf("%w: LBFGS objective", ErrNilFunction)
@@ -129,6 +136,10 @@ func LBFGS(objective Objective, x []float64, opts LBFGSOptions) (LBFGSResult, er
 	memory := opts.Memory
 	if memory <= 0 {
 		memory = lbfgsDefaultMemory
+	}
+
+	if memory > lbfgsMaxStorage/len(x) {
+		return LBFGSResult{}, fmt.Errorf("%w: LBFGS memory of %d pairs for %d variables", ErrDimension, memory, len(x))
 	}
 
 	maxIterations := opts.MaxIterations
