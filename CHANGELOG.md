@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-20
+
+First tagged release.
+
 ### Added
 
 - Package `linalg`: Cholesky factorisation of real symmetric and complex
